@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Acados (cloned by setup_acados.sh — do not commit)
+acados/
+c_generated_code*/
+/tmp/test_mpcc_*/
+
+# Acados JSON/C codegen outputs
+*.json
+*.c
+*.h
+*.o
+*.so
+*.dylib
+*.dll
+
+# Test outputs
+tests/test_ocp.log
+.pytest_cache/
+
+# Visualisation outputs
+*.png
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
