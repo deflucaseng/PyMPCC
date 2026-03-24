@@ -1,0 +1,17 @@
+# Core
+numpy
+scipy
+casadi
+PyYAML
+
+# Visualisation
+matplotlib
+
+# ML / Bayesian optimisation (TuRBO)
+torch
+
+# Testing
+pytest
+
+# acados Python interface — installed by setup_acados.sh:
+#   pip install -e acados/interfaces/acados_template
