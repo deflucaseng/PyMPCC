@@ -408,7 +408,7 @@ class TestOCPSolver:
         from ocp.param_utils import make_default_parameter_vector
         x0 = _make_hover_x0()
         p0 = make_default_parameter_vector()
-        reset_solver(solver, x0, p_default=p0)
+        reset_solver(solver, x0, p_default=p0, path=path)
         update_all_node_params(solver, path)
         inject_state(solver, x0)
         return x0
@@ -469,16 +469,84 @@ class TestOCPSolver:
 
     def test_warm_start_no_exception(self, solver, path):
         from ocp.solver_utils import (
-            shift_solution, inject_fprev, inject_state, update_all_node_params
+            shift_solution, inject_state, update_all_node_params,
+            get_predicted_trajectory, get_theta_progress,
         )
-        x0 = self._init_solver(solver, path)
-        solver.solve()
+        self._init_solver(solver, path)
+
+        # ── Solve 1 ──────────────────────────────────────────────────────────
+        def _fmt(v, fmt='.2e'):
+            return format(v, fmt) if v is not None else 'N/A'
+
+        s1 = solver.solve()
+        stats1 = get_solve_stats(solver)
+        print(f"\n[warm_start] Solve 1: status={s1}"
+              f"  res_stat={_fmt(stats1['res_stat'])}"
+              f"  res_eq={_fmt(stats1['res_eq'])}"
+              f"  time={_fmt(stats1['time_tot']*1000 if stats1['time_tot'] else None, '.2f')}ms")
+
         u_applied = solver.get(0, 'u')[0:4]
+        print(f"[warm_start] u_applied = {u_applied.round(4)}  (T_hover={T_HOVER:.4f})")
+
+        x1 = solver.get(1, 'x').copy()
+        x1[IDX_FPREV] = u_applied
+        print(f"[warm_start] x1: theta={x1[IDX_THETA]:.6f}  v_theta={x1[IDX_VTHETA]:.6f}"
+              f"  omega={x1[10:13].round(4)}  f_prev={x1[IDX_FPREV].round(4)}")
+        print(f"[warm_start] x1: pos={x1[0:3].round(4)}  q={x1[3:7].round(4)}")
+
+        # ── Inspect pre-shift trajectory ──────────────────────────────────────
+        X_pre, U_pre = get_predicted_trajectory(solver)
+        thetas_pre = get_theta_progress(solver)
+        print(f"[warm_start] Pre-shift theta: [{thetas_pre.min():.4f}, {thetas_pre.max():.4f}]"
+              f"  monotone={all(thetas_pre[i+1] >= thetas_pre[i]-1e-9 for i in range(len(thetas_pre)-1))}")
+
+        # Shooting gaps: ||x[k+1] - propagated|| can't be computed without the
+        # integrator, but we can check state-bound violations in the warm-start.
+        omega_max_ws = np.abs(X_pre[:, 10:13]).max()
+        vt_min_ws    = X_pre[:, IDX_VTHETA].min()
+        vt_max_ws    = X_pre[:, IDX_VTHETA].max()
+        print(f"[warm_start] Pre-shift bounds: |ω|_max={omega_max_ws:.4f} (lim {OMEGA_MAX})"
+              f"  v_theta=[{vt_min_ws:.4f}, {vt_max_ws:.4f}] (lim [{VTHETA_MIN},{VTHETA_MAX}])")
+        if np.any(np.isnan(X_pre)) or np.any(np.isnan(U_pre)):
+            print("[warm_start] WARNING: NaN in pre-shift trajectory")
+
+        # ── Shift + inject ────────────────────────────────────────────────────
         shift_solution(solver)
-        inject_fprev(solver, u_applied)
+        inject_state(solver, x1)
         update_all_node_params(solver, path)
-        inject_state(solver, x0)
+
+        # ── Inspect post-shift trajectory ─────────────────────────────────────
+        X_post, U_post = get_predicted_trajectory(solver)
+        thetas_post = get_theta_progress(solver)
+        print(f"[warm_start] Post-shift theta: [{thetas_post.min():.4f}, {thetas_post.max():.4f}]"
+              f"  monotone={all(thetas_post[i+1] >= thetas_post[i]-1e-9 for i in range(len(thetas_post)-1))}")
+        print(f"[warm_start] Post-shift node-0: theta={X_post[0, IDX_THETA]:.6f}"
+              f"  v_theta={X_post[0, IDX_VTHETA]:.6f}  f_prev={X_post[0, IDX_FPREV].round(4)}")
+
+        omega_max_ps = np.abs(X_post[:, 10:13]).max()
+        vt_min_ps    = X_post[:, IDX_VTHETA].min()
+        vt_max_ps    = X_post[:, IDX_VTHETA].max()
+        f_min_ps     = U_post[:, 0:4].min()
+        f_max_ps     = U_post[:, 0:4].max()
+        print(f"[warm_start] Post-shift bounds: |ω|_max={omega_max_ps:.4f}"
+              f"  v_theta=[{vt_min_ps:.4f}, {vt_max_ps:.4f}]"
+              f"  f=[{f_min_ps:.4f}, {f_max_ps:.4f}]")
+        if np.any(np.isnan(X_post)) or np.any(np.isnan(U_post)):
+            print("[warm_start] WARNING: NaN in post-shift trajectory")
+
+        # ── Solve 2 (the warm-started solve being tested) ─────────────────────
+        solver.options_set('print_level', 1)
         status = solver.solve()
+        solver.options_set('print_level', 0)
+
+        stats2 = get_solve_stats(solver)
+        print(f"[warm_start] Solve 2: status={status}"
+              f"  res_stat={_fmt(stats2['res_stat'])}"
+              f"  res_eq={_fmt(stats2['res_eq'])}"
+              f"  res_ineq={_fmt(stats2['res_ineq'])}"
+              f"  res_comp={_fmt(stats2['res_comp'])}"
+              f"  time={_fmt(stats2['time_tot']*1000 if stats2['time_tot'] else None, '.2f')}ms")
+
         assert check_solve_status(status)
 
 

@@ -104,7 +104,7 @@ OMEGA_MAX   = 6.0       # ~344 deg/s — aggressive but stable
 # Path progress bounds
 THETA_MAX   = 500.0     # [m] — longer than any expected lap
 VTHETA_MAX  = 12.0      # [m/s] — max progress speed
-VTHETA_MIN  = 0.0       # forward-only progress
+VTHETA_MIN  = 0.05      # small positive floor keeps HPIPM strictly interior
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Control box constraints  (equation 6 bounds)
@@ -156,8 +156,8 @@ INTEGRATOR_TYPE     = 'ERK'
 NUM_STAGES          = 4          # RK4
 NUM_STEPS           = 1
 QP_SOLVER           = 'PARTIAL_CONDENSING_HPIPM'
-QP_ITER_MAX         = 50
-QP_WARM_START       = 2
+QP_ITER_MAX         = 100
+QP_WARM_START       = 1  # primal warm-start
 NLP_SOLVER_TYPE     = 'SQP_RTI'
 HESSIAN_APPROX      = 'EXACT'   # required for EXTERNAL cost
 PRINT_LEVEL         = 0

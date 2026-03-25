@@ -275,10 +275,9 @@ def _build_cost(model: AcadosModel, ocp: AcadosOcp) -> None:
     T_hat = T_vec / (ca.norm_2(T_vec) + 1e-8)   # unit tangent  t̂
 
     # ── Error decomposition (equation 5) ─────────────────────────────────
-    # Use P_ref (exact centreline position from Bishop frames) for accuracy;
-    # fall back to P_poly for the tangent direction (polynomial derivative
-    # is more reliable than finite-differences on P_ref).
-    e_vec = p_pos - P_ref                          # 3D world-frame error
+    # Use P_poly (evaluated at symbolic θ) so the error has a gradient w.r.t.
+    # theta — essential for MPCC to correctly penalise lag as θ changes.
+    e_vec = p_pos - P_poly                         # 3D world-frame error
 
     # Lag error: e_l = t̂ · e   (signed scalar along path)
     e_l = ca.dot(T_hat, e_vec)
@@ -294,15 +293,14 @@ def _build_cost(model: AcadosModel, ocp: AcadosOcp) -> None:
     cost_contour = q_c_param * ca.dot(e_c, e_c)
 
     # 3. Body rate penalty: ‖ω‖²_Qω  (fixed weight — not tuned by TuRBO)
-    Qw_diag = np.diag(QW)
-    cost_omega   = ca.mtimes(w_body.T, ca.mtimes(Qw_diag, w_body))
+    cost_omega   = ca.mtimes(w_body.T, ca.mtimes(QW, w_body))
 
     # 4. Progress rate regularisation: ‖v_θ‖²_Rvθ
     cost_vtheta  = R_VTHETA * v_theta**2
 
     # 5. Thrust increment penalty: ‖Δf‖²_RΔf
     delta_f      = f_rotor - f_prev
-    cost_delta_f = ca.mtimes(delta_f.T, ca.mtimes(np.diag(R_DELTAF), delta_f))
+    cost_delta_f = ca.mtimes(delta_f.T, ca.mtimes(R_DELTAF, delta_f))
 
     # 6. Progress reward: −μ·v_θ  (negative → maximise progress)
     cost_progress = -MU * v_theta
@@ -398,16 +396,25 @@ def _build_constraints(model: AcadosModel, ocp: AcadosOcp) -> None:
     p_pos   = model._p_pos     # type: ignore[attr-defined]
     p_sym   = model._p_sym     # type: ignore[attr-defined]
 
-    n_hat = p_sym[P_IDX_NORMAL]
-    b_hat = p_sym[P_IDX_BINORMAL]
-    P_ref = p_sym[P_IDX_PREF]
-    w_s   = p_sym[P_IDX_WIDTH]
+    theta   = model._theta     # type: ignore[attr-defined]
+
+    coeffs = p_sym[P_IDX_COEFFS]
+    n_hat  = p_sym[P_IDX_NORMAL]
+    b_hat  = p_sym[P_IDX_BINORMAL]
+    w_s    = p_sym[P_IDX_WIDTH]
+
+    # Path centreline at current θ (same polynomial as in cost)
+    P_poly = ca.vertcat(
+        coeffs[0] + coeffs[1]*theta + coeffs[2]*theta**2 + coeffs[3]*theta**3,
+        coeffs[4] + coeffs[5]*theta + coeffs[6]*theta**2 + coeffs[7]*theta**3,
+        coeffs[8] + coeffs[9]*theta + coeffs[10]*theta**2 + coeffs[11]*theta**3,
+    )
 
     # Δf = f_k − f_prev  [shape (4,)]
     delta_f = f_rotor - f_prev
 
     # Tunnel halfspace distances  (all ≥ 0 ↔ inside tunnel)
-    e_pos   = p_pos - P_ref
+    e_pos   = p_pos - P_poly
     dn      = ca.dot(e_pos, n_hat)     # signed distance in normal direction
     db      = ca.dot(e_pos, b_hat)     # signed distance in binormal direction
 
@@ -569,6 +576,9 @@ def build_mpcc_ocp(
 
     # 2. Cost
     _build_cost(model, ocp)
+
+    # Set default parameter values (required by acados before make_consistent)
+    ocp.parameter_values = make_default_parameter_vector()
 
     # 3. Constraints
     _build_constraints(model, ocp)

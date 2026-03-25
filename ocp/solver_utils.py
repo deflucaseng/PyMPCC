@@ -28,11 +28,11 @@ except ImportError:
 
 from config.ocp_params import (
     NX_AUG, NU_AUG, NP, N_HORIZON,
-    IDX_Q, IDX_THETA, IDX_VTHETA, IDX_FPREV, IDX_F,
+    IDX_P, IDX_Q, IDX_THETA, IDX_VTHETA, IDX_FPREV, IDX_F,
     IDX_QW,
     P_IDX_COEFFS, P_IDX_NORMAL, P_IDX_BINORMAL,
     P_IDX_PREF, P_IDX_WIDTH, P_IDX_QL, P_IDX_QC,
-    T_HOVER, QL, QC, MU,
+    T_HOVER, TF, QL, QC, MU,
 )
 
 
@@ -48,18 +48,25 @@ _IDX_QW_AUG = IDX_QW   # same position in augmented state (3–7 untouched)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def reset_solver(
-    solver:    AcadosOcpSolver,
-    x0:        np.ndarray,
-    p_default: np.ndarray | None = None,
-    v_theta_init: float = 1.0,
+    solver:       AcadosOcpSolver,
+    x0:           np.ndarray,
+    p_default:    np.ndarray | None = None,
+    v_theta_init: float = 0.5,
+    path=None,
 ) -> None:
     """
     Reset the solver warm-start to a sensible initial guess.
 
     Called at the start of every episode (not every step).
-    Sets all shooting nodes to the same state x0 and hover controls.
-    Without a good initial guess the first SQP_RTI step may produce a
-    poor control; this gets the solver into a reasonable basin.
+
+    When ``path`` is provided a path-consistent warm-start is used:
+    theta is spread as  θ_k = θ_0 + k·dt·v_theta_init  and the drone
+    position is placed on the path centreline at θ_k.  This gives near-zero
+    shooting gaps in θ AND near-zero lag errors, so the first SQP_RTI step
+    does not drive v_θ to the lower bound.
+
+    Without a path, all nodes are set to x0 with no theta spread (safe
+    fallback, but the first solve may drive v_θ toward VTHETA_MIN).
 
     Parameters
     ----------
@@ -68,36 +75,49 @@ def reset_solver(
     p_default     : parameter vector to set at all nodes (ℝ²⁴).
                     If None, solver parameters are left unchanged.
     v_theta_init  : initial guess for progress rate [m/s].
-                    Set > 0 so the solver starts with forward momentum.
+    path          : SplinePath instance (optional).  When given, enables
+                    the path-consistent warm-start.
     """
     assert x0.shape == (NX_AUG,), \
         f"x0 must have shape ({NX_AUG},), got {x0.shape}"
 
-    x_init = x0.copy()
-    x_init[IDX_VTHETA] = v_theta_init   # seed forward progress
+    dt = TF / N_HORIZON
 
     # Hover thrust per rotor
     u_init = np.zeros(NU_AUG)
     u_init[IDX_F] = T_HOVER             # [T1,T2,T3,T4] at hover
-    # u_init[IDX_ATHETA] = 0.0          # zero progress acceleration
+
+    # Reset internal QP solver state (dual variables, slacks) so stale HPIPM
+    # memory from previous episodes does not corrupt the new warm-start.
+    solver.reset(reset_qp_solver_mem=1)
 
     N = N_HORIZON
+    theta_0 = float(x0[IDX_THETA])
+
+    # When using path-consistent init, use x0's own v_theta so that node 0
+    # (pinned by inject_state) and all other nodes share the same velocity.
+    # This gives zero shooting gaps throughout the horizon.
+    v_spread = float(x0[IDX_VTHETA]) if path is not None else v_theta_init
 
     for k in range(N + 1):
-        # Propagate θ guess: θ_k = θ_0 + k * v_θ_init * dt
-        # This gives each node a unique θ so path params are distinct.
-        dt = solver.acados_ocp.solver_options.tf / N
-        x_k = x_init.copy()
-        x_k[IDX_THETA]  = float(x_init[IDX_THETA]) + k * v_theta_init * dt
-        x_k[IDX_FPREV]  = T_HOVER   # f_prev = hover thrust everywhere
+        x_k = x0.copy()
+        x_k[IDX_VTHETA] = v_spread
+        x_k[IDX_FPREV]  = T_HOVER
+
+        if path is not None:
+            # Path-consistent warm-start: spread theta and place drone on path.
+            # v_spread = x0[IDX_VTHETA] so that node 0 (pinned at x0) is fully
+            # consistent: shooting gap = theta_0 + dt*v_spread - theta_1 = 0.
+            theta_k = theta_0 + k * dt * v_spread
+            theta_k = float(np.clip(theta_k, 0.0, path.total_length))
+            x_k[IDX_THETA] = theta_k
+            frame = path.frame(theta_k)
+            x_k[IDX_P] = frame.position     # drone on centreline
 
         solver.set(k, 'x', x_k)
 
         if p_default is not None:
-            # Shift polynomial coefficients to match the node's θ offset
-            p_k = p_default.copy()
-            p_k[0] -= k * v_theta_init * dt   # shift a0x so P(θ_k) stays valid
-            solver.set(k, 'p', p_k)
+            solver.set(k, 'p', p_default)
 
     for k in range(N):
         solver.set(k, 'u', u_init)
@@ -127,6 +147,7 @@ def inject_state(solver: AcadosOcpSolver, x_measured: np.ndarray) -> None:
     if qnorm > 1e-9:
         x_in[IDX_Q] = q / qnorm
 
+    solver.set(0, 'x', x_in)
     solver.constraints_set(0, 'lbx', x_in)
     solver.constraints_set(0, 'ubx', x_in)
 

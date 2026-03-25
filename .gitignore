@@ -13,6 +13,7 @@ build/
 .venv/
 venv/
 env/
+pympcc/
 
 # Acados (cloned by setup_acados.sh — do not commit)
 acados/
